@@ -1,0 +1,84 @@
+name: Build Serena Termux Wheels
+
+on:
+  workflow_dispatch:
+    inputs:
+      serena_ref:
+        description: "oraios/serena git ref (branch, tag, or commit)"
+        required: false
+        default: "main"
+        type: string
+  schedule:
+    - cron: "0 4 * * 1"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/build-serena-wheels.yml"
+      - ".github/scripts/**"
+      - "scripts/**"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-serena-wheels-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      SERENA_REF: ${{ inputs.serena_ref || 'main' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU (arm64)
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: ISO week cache key
+        id: week
+        run: echo "week=$(date +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Termux pip/cargo downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            .pip-cache
+            .cargo-cache
+          key: serena-termux-build-${{ steps.week.outputs.week }}
+
+      - name: Build and verify Serena wheels inside Termux aarch64
+        run: bash .github/scripts/docker-build.sh "$SERENA_REF"
+
+      - name: Read build metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          test -f dist/manifest.env
+          cat dist/manifest.env >> "$GITHUB_OUTPUT"
+          cat dist/manifest.env
+
+      - name: Publish wheels to GitHub Release (wheels-latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="wheels-latest"
+          NOTES="Prebuilt Termux aarch64 (Android API 24, Python ${{ steps.meta.outputs.py_minor }}) wheel bundle for Serena (${{ steps.meta.outputs.serena_version }} @ ${{ steps.meta.outputs.serena_sha }}). Built inside termux/termux-docker via GitHub Actions."
+          if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
+              --title "Serena Termux Wheels (aarch64)" \
+              --notes "$NOTES"
+          else
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes "$NOTES"
+          fi
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" \
+            dist/serena-wheels-android-aarch64.tar.gz \
+            dist/SHA256SUMS.txt \
+            dist/manifest.json \
+            --clobber
