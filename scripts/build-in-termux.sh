@@ -36,6 +36,8 @@ PY_MINOR="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.versio
 export ANDROID_API_LEVEL=24
 export CARGO_BUILD_JOBS=4
 export MAKEFLAGS=-j4
+export PYTHONUNBUFFERED=1
+export PIP_PROGRESS_BAR=off
 
 echo "== [2/5] Cloning oraios/serena ($SERENA_REF)"
 git clone --depth 1 --branch "$SERENA_REF" https://github.com/oraios/serena.git "$SRC" 2>/dev/null || {
@@ -51,9 +53,22 @@ SERENA_VER="$(python3 -c "import tomllib; print(tomllib.load(open('$SRC/pyprojec
 
 echo "== [3/5] Resolving non-Termux dependencies and building wheels (ANDROID_API_LEVEL=$ANDROID_API_LEVEL, Python $PY_MINOR)"
 BUILD_VENV="$HOME/build-venv"
-rm -rf "$BUILD_VENV"
+BUILD_DEPS="$HOME/build-deps"
+rm -rf "$BUILD_VENV" "$BUILD_DEPS"
+mkdir -p "$BUILD_DEPS"
 python3 -m venv --system-site-packages "$BUILD_VENV"
-"$BUILD_VENV/bin/python" -m pip install --quiet --dry-run --report "$HOME/report.json" "$SRC"
+
+# Build maturin wheel once if not already cached so isolated pip build envs reuse it
+if ls "$HOME/.cache/pip"/maturin-*.whl >/dev/null 2>&1; then
+  cp "$HOME/.cache/pip"/maturin-*.whl "$BUILD_DEPS/"
+else
+  echo "== [3a/5] Pre-building maturin wheel for isolated PEP 517 builds"
+  "$BUILD_VENV/bin/python" -m pip wheel --wheel-dir "$BUILD_DEPS" "maturin>=1.9,<2.0"
+  cp "$BUILD_DEPS"/maturin-*.whl "$HOME/.cache/pip/" 2>/dev/null || true
+fi
+export PIP_FIND_LINKS="$BUILD_DEPS"
+
+"$BUILD_VENV/bin/python" -m pip install --dry-run --report "$HOME/report.json" "$SRC"
 
 REQS_TXT="$HOME/wheels-reqs.txt"
 python3 - "$HOME/report.json" "$REQS_TXT" <<'PYEOF'
